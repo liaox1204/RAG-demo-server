@@ -58,7 +58,7 @@ venv="$root/venvs/$python_version-$torch_version-$requirements_hash"
 if [[ ! -f "$venv/.ready" ]]; then
   "$python_bin" -m venv "$venv"
   "$venv/bin/python" -m pip install --upgrade pip
-  "$venv/bin/python" -m pip install --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
+  "$venv/bin/python" -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
   "$venv/bin/python" -m pip install -r "$release/fastapi/requirements.txt"
   "$venv/bin/python" -m pip check
   touch "$venv/.ready"
