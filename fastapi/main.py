@@ -1,9 +1,8 @@
 import os
-from pathlib import Path
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware #跨域中间件
-from fastapi.staticfiles import StaticFiles
-from starlette.exceptions import HTTPException
+from typing import Literal
+from uuid import UUID, uuid4
+
+from fastapi import FastAPI, HTTPException, Request, Response
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
 from langchain.tools import tool
@@ -59,12 +58,16 @@ system = """
 4.用户需要删除文件得时候优先调用delete_md这个工具 必须经过人工审批 不能绕过人工审批 等待人工审批得结果 
 """
 
-# 统一ID被视为统一会话
-config = {
-    'configurable':{
-        'thread_id':'1'
-    }
-}
+def session_config(request: Request, response: Response):
+    session_id = request.cookies.get("rag_session")
+    try:
+        session_id = UUID(session_id).hex if session_id else None
+    except ValueError:
+        session_id = None
+    if session_id is None:
+        session_id = uuid4().hex
+        response.set_cookie("rag_session", session_id, httponly=True, samesite="lax")
+    return {"configurable": {"thread_id": session_id}}
 
 
 # 创建Agent
@@ -98,17 +101,7 @@ agent = create_agent(
 )
 
 
-#添加跨域中间件
-app.add_middleware(
-    CORSMiddleware, # type: ignore #代码可以正常服务 让编辑器忽略这一行检查(强迫症患者)
-    allow_origins=["*"], # type: ignore
-    allow_credentials=True, # type: ignore
-    allow_methods=["*"], # type: ignore
-    allow_headers=["*"], # type: ignore
-)
-
-
-def del_md(decision:str):
+def del_md(decision: str, config):
     Agent = agent.invoke(
         Command(
             resume={
@@ -132,7 +125,7 @@ class params(BaseModel):
 
 
 @app.post("/chat")
-async def root(data:params):
+def root(data: params, request: Request, response: Response):
     # 调用智能体
     Agent = agent.invoke(
         {
@@ -143,7 +136,7 @@ async def root(data:params):
                 }
             ]
         },
-        config=config
+        config=session_config(request, response)
     )
     if '__interrupt__'in Agent:
         print('检测到需要人工审批')
@@ -158,34 +151,18 @@ async def root(data:params):
         }
 
 
-class response(BaseModel):
-    decision:str
+class Review(BaseModel):
+    decision: Literal["approve", "reject"]
+
+
 @app.post("/chat/get")
-async def review_deletion(data:response):
-    decision = data.decision
-    answer = del_md(decision)
-    return answer
+def review_deletion(data: Review, request: Request, response: Response):
+    config = session_config(request, response)
+    if not any(task.interrupts for task in agent.get_state(config).tasks):
+        raise HTTPException(status_code=409, detail="没有待审批的请求")
+    return del_md(data.decision, config)
 
 
 @app.get("/healthz", include_in_schema=False)
 def health():
     return {"status": "ok"}
-
-
-class VueFiles(StaticFiles):
-    async def get_response(self, path, scope):
-        try:
-            return await super().get_response(path, scope)
-        except HTTPException as error:
-            accepts_html = any(
-                name == b"accept" and b"text/html" in value
-                for name, value in scope["headers"]
-            )
-            if error.status_code != 404 or not accepts_html or Path(path).suffix:
-                raise
-            return await super().get_response("index.html", scope)
-
-
-frontend = Path(os.environ.get("FRONTEND_DIST", Path(__file__).resolve().parent.parent / "project" / "dist"))
-if frontend.is_dir():
-    app.mount("/", VueFiles(directory=frontend, html=True), name="frontend")

@@ -1,17 +1,17 @@
 [Unit]
-Description=RAG Demo FastAPI and Vue
+Description=RAG Demo FastAPI
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=rag-demo
 Group=rag-demo
-WorkingDirectory=/opt/rag-demo/current/fastapi
+WorkingDirectory=/opt/rag-demo/backend/current/fastapi
 EnvironmentFile=/etc/rag-demo/api-key.env
 EnvironmentFile=-/etc/rag-demo/config.env
 Environment=HF_HOME=/var/cache/rag-demo/huggingface
 CacheDirectory=rag-demo
-ExecStart=/opt/rag-demo/current/.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8080
+ExecStart=/opt/rag-demo/backend/current/.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8080
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
