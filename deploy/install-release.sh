@@ -1,22 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 release_id=${1:?Missing release ID}
 bundle=${2:?Missing Git bundle}
 revision=${3:?Missing Git commit}
 [[ "$release_id" =~ ^[0-9]+-[0-9]+$ ]]
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-IFS= read -r api_key
-if [[ ! "$api_key" =~ ^[[:alnum:]_-]+$ ]]; then
-  echo 'DASHSCOPE_API_KEY is missing or contains unexpected characters.' >&2
-  exit 1
-fi
 
 for command in git curl systemctl flock nginx; do
   command -v "$command" >/dev/null
 done
 python_bin=${RAG_PYTHON:-python3.11}
 "$python_bin" -c 'import sys, venv; assert sys.version_info >= (3, 11), "Python 3.11 or later is required"'
+api_key=$("$python_bin" -c '
+import re
+import sys
+
+value = sys.stdin.read().strip()
+value = re.sub(r"^(?:export\s+)?DASHSCOPE_API_KEY\s*[:=]\s*", "", value)
+value = value.strip("\x22\x27").strip()
+value = re.sub(r"^Bearer\s+", "", value, flags=re.IGNORECASE)
+if not value or not value.isascii() or not value.isprintable() or any(c.isspace() for c in value):
+    raise SystemExit("Set DASHSCOPE_API_KEY to one API token.")
+print(value)
+')
 
 root=/opt/rag-demo/backend
 release="$root/releases/$release_id"
@@ -58,9 +66,13 @@ ln -s "$venv" "$release/.venv"
 
 install -d -m 0755 /etc/rag-demo
 key_file=$(mktemp /etc/rag-demo/api-key.XXXXXX)
-printf 'DASHSCOPE_API_KEY=%s\n' "$api_key" > "$key_file"
+escaped_key=${api_key//\\/\\\\}
+escaped_key=${escaped_key//\"/\\\"}
+escaped_key=${escaped_key//\$/\\\$}
+escaped_key=${escaped_key//\`/\\\`}
+printf 'DASHSCOPE_API_KEY="%s"\n' "$escaped_key" > "$key_file"
 mv -f "$key_file" /etc/rag-demo/api-key.env
-unset api_key
+unset api_key escaped_key
 
 service=rag-demo.service
 install -m 0644 "$release/deploy/$service" "/etc/systemd/system/$service"
