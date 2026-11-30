@@ -11,11 +11,14 @@ EnvironmentFile=/etc/rag-demo/api-key.env
 EnvironmentFile=-/etc/rag-demo/config.env
 Environment=HF_HOME=/var/cache/rag-demo/huggingface
 CacheDirectory=rag-demo
-ExecStart=/opt/rag-demo/backend/current/.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8080
+ExecStart=/opt/rag-demo/backend/current/.venv/bin/python -m uvicorn runtime:app --app-dir /opt/rag-demo/backend/current/deploy --host 127.0.0.1 --port 8080
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/rag-demo/backend/current/fastapi/data /opt/rag-demo/backend/current/fastapi/chroma
 
 [Install]
 WantedBy=multi-user.target

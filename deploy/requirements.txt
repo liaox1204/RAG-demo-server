@@ -1,0 +1,13 @@
+fastapi==0.141.1
+uvicorn==0.54.0
+pydantic>=2,<3
+langchain>=1.2.18,<2
+langchain-core>=1.2.22,<2
+langchain-openai>=1.1.15,<2
+langchain-huggingface>=1.2.2,<2
+langchain-chroma>=1.1,<2
+langchain-text-splitters>=1.1,<2
+langgraph>=1,<2
+mcp>=1.26,<2
+sentence-transformers>=5,<6
+pysqlite3-binary>=0.5.4,<1; sys_platform == "linux"

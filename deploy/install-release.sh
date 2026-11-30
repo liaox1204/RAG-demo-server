@@ -50,16 +50,17 @@ git -C "$repo" checkout -B main "$revision"
 git -C "$repo" archive "$revision" fastapi deploy | tar -x -C "$release"
 test -f "$release/fastapi/main.py"
 chown -R rag-demo:rag-demo "$release/fastapi/data"
+install -d -m 0755 -o rag-demo -g rag-demo "$release/fastapi/chroma"
 
 torch_version=2.10.0
-requirements_hash=$(sha256sum "$release/fastapi/requirements.txt" | cut -d ' ' -f 1)
+requirements_hash=$(sha256sum "$release/deploy/requirements.txt" | cut -d ' ' -f 1)
 python_version=$("$python_bin" -c 'import sys; print(sys.implementation.cache_tag)')
 venv="$root/venvs/$python_version-$torch_version-$requirements_hash"
 if [[ ! -f "$venv/.ready" ]]; then
   "$python_bin" -m venv "$venv"
   "$venv/bin/python" -m pip install --upgrade pip
   "$venv/bin/python" -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version"
-  "$venv/bin/python" -m pip install -r "$release/fastapi/requirements.txt"
+  "$venv/bin/python" -m pip install -r "$release/deploy/requirements.txt"
   "$venv/bin/python" -m pip check
   touch "$venv/.ready"
 fi

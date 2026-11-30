@@ -1,21 +1,16 @@
-import os
-import sqlite3
-import sys
-from pathlib import Path
-
-if sqlite3.sqlite_version_info < (3, 35, 0):
-    import pysqlite3
-
-    sys.modules["sqlite3"] = pysqlite3
-
-from langchain_core.documents import Document
+from langchain_community.document_loaders import TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_chroma import Chroma
 
 # 加载文档
-source = Path(__file__).resolve().parent / 'rag_source' / 'mcp_intro.md'
-doc = [Document(page_content=source.read_text(encoding='utf-8'), metadata={'source': './rag_source/mcp_intro.md'})]
+result = TextLoader(
+    './rag_source/mcp_intro.md',
+    encoding='utf-8',
+)
+
+doc = result.load()
+print('加载过后的文档',len(doc))
 
 
 # 配置切分器参数
@@ -30,13 +25,13 @@ chunks = chunk.split_documents(doc)
 
 # 加载本地模型
 db = HuggingFaceEmbeddings(
-    model_name=os.getenv('EMBEDDING_MODEL', 'BAAI/bge-base-zh-v1.5'),
-    model_kwargs={'device': 'cpu'},
+    model_name='D:/models/bge-base-zh-v1.5'
 )
 # 对转换向量库
 chroma = Chroma.from_documents(
     documents=chunks,
     embedding=db,
+    persist_directory='./chroma'
 )
 
 print('向量库创建成功')

@@ -1,20 +1,20 @@
 import os
-from typing import Literal
-from uuid import UUID, uuid4
-
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, Depends,HTTPException # 快速开发fastapi
+from fastapi.middleware.cors import CORSMiddleware #跨域中间件
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
 from langchain.tools import tool
 from pydantic import BaseModel
 
 from rag import chroma
-from mcp_server import list_project_files, read_markdown_files, project_markdown
+from mcp_server import list_project_files,read_markdown_files
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import PIIMiddleware,HumanInTheLoopMiddleware
 from langgraph.types import Command
 app = FastAPI()
 
+doc = []
+sourc = []
 # 编写数据库检索工具
 @tool
 def search(query:str):
@@ -22,30 +22,31 @@ def search(query:str):
     检索知识库相关得内容
     """
     results = chroma.similarity_search_with_score(query,k=4)
-    return (
-        '\n'.join(document.page_content for document, _ in results),
-        [document.metadata['source'] for document, _ in results],
-    )
+    for docs,source in results:
+        doc.append(docs.page_content)
+        sourc.append(docs.metadata['source'])
+    return '\n'.join(doc),sourc
 
 @tool
 def delete_md(path:str):
     """
     当用户需要删除mcp_advanced.md 文件”时调用的工具
     """
-    try:
-        project_markdown(path).unlink()
-    except (ValueError, FileNotFoundError):
-        return '没有找到您要删除的文件'
-    return '文件删除成功'
+    basedir = './data'
+    path = os.path.join(basedir,path)
+    if os.path.exists(path):
+        os.remove(path)
+        return '文件删除成功'
+    return '没有找到您要删除的文件'
 
 
 
 # 初始化大模型
 model = init_chat_model(
-    model=os.getenv('DASHSCOPE_MODEL', 'qwen3.7-plus'),
+    model='qwen3.7-plus',
     model_provider='openai',
-    api_key=os.environ['DASHSCOPE_API_KEY'],
-    base_url=os.getenv('DASHSCOPE_BASE_URL', 'https://ws-p13te73uixt96869.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'),
+    api_key='sk-ws-H.YLDMMYM.sHxy.MEQCIBp2Rrl5MXJXeFM1oMrJaVIwmHa_5V2M_TaQpreRKM-0AiB8FGvexSenIbIqqhuwCsnZBAHnSnTdI6gySuT4nFp54w',
+    base_url='https://ws-p13te73uixt96869.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
 )
 
 
@@ -58,16 +59,12 @@ system = """
 4.用户需要删除文件得时候优先调用delete_md这个工具 必须经过人工审批 不能绕过人工审批 等待人工审批得结果 
 """
 
-def session_config(request: Request, response: Response):
-    session_id = request.cookies.get("rag_session")
-    try:
-        session_id = UUID(session_id).hex if session_id else None
-    except ValueError:
-        session_id = None
-    if session_id is None:
-        session_id = uuid4().hex
-        response.set_cookie("rag_session", session_id, httponly=True, samesite="lax")
-    return {"configurable": {"thread_id": session_id}}
+# 统一ID被视为统一会话
+config = {
+    'configurable':{
+        'thread_id':'1'
+    }
+}
 
 
 # 创建Agent
@@ -101,7 +98,17 @@ agent = create_agent(
 )
 
 
-def del_md(decision: str, config):
+#添加跨域中间件
+app.add_middleware(
+    CORSMiddleware, # type: ignore #代码可以正常服务 让编辑器忽略这一行检查(强迫症患者)
+    allow_origins=["*"], # type: ignore
+    allow_credentials=True, # type: ignore
+    allow_methods=["*"], # type: ignore
+    allow_headers=["*"], # type: ignore
+)
+
+
+def del_md(decision:str):
     Agent = agent.invoke(
         Command(
             resume={
@@ -125,7 +132,7 @@ class params(BaseModel):
 
 
 @app.post("/chat")
-def root(data: params, request: Request, response: Response):
+async def root(data:params):
     # 调用智能体
     Agent = agent.invoke(
         {
@@ -136,7 +143,7 @@ def root(data: params, request: Request, response: Response):
                 }
             ]
         },
-        config=session_config(request, response)
+        config=config
     )
     if '__interrupt__'in Agent:
         print('检测到需要人工审批')
@@ -151,18 +158,10 @@ def root(data: params, request: Request, response: Response):
         }
 
 
-class Review(BaseModel):
-    decision: Literal["approve", "reject"]
-
-
+class response(BaseModel):
+    decision:str
 @app.post("/chat/get")
-def review_deletion(data: Review, request: Request, response: Response):
-    config = session_config(request, response)
-    if not any(task.interrupts for task in agent.get_state(config).tasks):
-        raise HTTPException(status_code=409, detail="没有待审批的请求")
-    return del_md(data.decision, config)
-
-
-@app.get("/healthz", include_in_schema=False)
-def health():
-    return {"status": "ok"}
+async def search(data:response):
+    decision = data.decision
+    answer = del_md(decision)
+    return answer
