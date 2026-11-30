@@ -1,0 +1,29 @@
+name: CI/CD 自动部署RAG后端
+on:
+  push:
+    branches: [ main ] # 监听main分支推送，push触发自动部署
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 通过SSH连接服务器并部署
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script: |
+            # 这里改成你服务器存放项目的目录！！！
+            cd /root/RAG-demo-server
+
+            # 拉取最新代码
+            git pull origin main
+
+            # 激活虚拟环境，安装依赖
+            python3 -m venv venv
+            source venv/bin/activate
+            pip install -r requirements.txt
+
+            # 重启FastAPI服务（假设你用systemd托管，服务名rag.service）
+            systemctl restart rag
