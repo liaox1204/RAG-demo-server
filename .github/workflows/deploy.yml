@@ -59,43 +59,49 @@ jobs:
           git bundle create release-upload/source.bundle HEAD
           cp deploy/install-release.sh release-upload/
 
-      - name: Upload backend deployment
+      - name: Deploy backend via verified SSH
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: appleboy/scp-action@v1
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          fingerprint: ${{ secrets.SERVER_SSH_FINGERPRINT }}
-          port: ${{ vars.SERVER_PORT || '22' }}
-          source: release-upload/source.bundle,release-upload/install-release.sh
-          strip_components: 1
-          target: .rag-backend-incoming/${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Activate backend release
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: appleboy/ssh-action@v1
         env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_SSH_FINGERPRINT: ${{ secrets.SERVER_SSH_FINGERPRINT }}
+          SERVER_PORT: ${{ vars.SERVER_PORT || '22' }}
           RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           REVISION: ${{ github.sha }}
           DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          fingerprint: ${{ secrets.SERVER_SSH_FINGERPRINT }}
-          port: ${{ vars.SERVER_PORT || '22' }}
-          command_timeout: 25m
-          envs: RELEASE_ID,REVISION,DASHSCOPE_API_KEY
-          script: |
-            set -eu
-            incoming="$HOME/.rag-backend-incoming/$RELEASE_ID"
-            cd "$incoming"
-            if [ "$(id -u)" = 0 ]; then
-              printf '%s\n' "$DASHSCOPE_API_KEY" | bash install-release.sh "$RELEASE_ID" source.bundle "$REVISION"
-            else
-              printf '%s\n' "$DASHSCOPE_API_KEY" | sudo -n bash install-release.sh "$RELEASE_ID" source.bundle "$REVISION"
+        run: |
+          set -euo pipefail
+          [[ "$SERVER_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ ]]
+          [[ "$SERVER_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
+          [[ "$SERVER_PORT" =~ ^[0-9]+$ ]]
+          [[ "$SERVER_SSH_FINGERPRINT" == SHA256:* ]]
+          [[ -n "$SERVER_SSH_KEY" ]]
+          [[ -n "$DASHSCOPE_API_KEY" ]]
+          [[ "$RELEASE_ID" =~ ^[0-9]+-[0-9]+$ && "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          umask 077
+          printf '%s\n' "$SERVER_SSH_KEY" | tr -d '\r' > "$work/key"
+          ssh-keyscan -T 10 -p "$SERVER_PORT" -t ed25519,ecdsa,rsa "$SERVER_HOST" > "$work/scan" 2>/dev/null
+          while IFS= read -r line; do
+            printf '%s\n' "$line" > "$work/candidate"
+            fingerprint=$(ssh-keygen -lf "$work/candidate" | awk '{print $2}')
+            if [[ "$fingerprint" == "$SERVER_SSH_FINGERPRINT" ]]; then
+              printf '%s\n' "$line" >> "$work/known_hosts"
             fi
-            rm -- install-release.sh source.bundle
-            cd ..
-            rmdir -- "$incoming"
+          done < "$work/scan"
+          if [[ ! -s "$work/known_hosts" ]]; then
+            echo "::error::No SSH host key matches SERVER_SSH_FINGERPRINT"
+            exit 1
+          fi
+          options=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes
+            -o ServerAliveInterval=30 -o "UserKnownHostsFile=$work/known_hosts" -i "$work/key")
+          destination="$SERVER_USER@$SERVER_HOST"
+          incoming=".rag-backend-incoming/$RELEASE_ID"
+          ssh "${options[@]}" -p "$SERVER_PORT" "$destination" "umask 077; mkdir -p '$incoming'"
+          scp "${options[@]}" -P "$SERVER_PORT" release-upload/* "$destination:$incoming/"
+          printf '%s\n' "$DASHSCOPE_API_KEY" | ssh "${options[@]}" -p "$SERVER_PORT" "$destination" \
+            "cd '$incoming' && if [ \$(id -u) = 0 ]; then bash install-release.sh '$RELEASE_ID' source.bundle '$REVISION'; else sudo -n bash install-release.sh '$RELEASE_ID' source.bundle '$REVISION'; fi"
+          ssh "${options[@]}" -p "$SERVER_PORT" "$destination" \
+            "cd '$incoming' && rm -f -- install-release.sh source.bundle && cd .. && rmdir '$RELEASE_ID'"

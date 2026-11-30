@@ -20,7 +20,7 @@ python_bin=${RAG_PYTHON:-python3.11}
 
 root=/opt/rag-demo/backend
 release="$root/releases/$release_id"
-repo="$root/repo"
+repo=/root/RAG-demo-server
 install -d -m 0755 "$root/releases" "$root/venvs"
 exec 9>"$root/deployment.lock"
 flock 9
@@ -34,9 +34,11 @@ if [[ ! -d "$repo/.git" ]]; then
   git init "$repo"
   git -C "$repo" remote add origin https://github.com/liaox1204/RAG-demo-server.git
 fi
+git -C "$repo" diff --quiet
+git -C "$repo" diff --cached --quiet
 git -C "$repo" fetch "$(realpath "$bundle")" +HEAD:refs/remotes/origin/main
 test "$(git -C "$repo" rev-parse origin/main)" = "$revision"
-git -C "$repo" checkout --force -B main "$revision"
+git -C "$repo" checkout -B main "$revision"
 git -C "$repo" archive "$revision" fastapi deploy | tar -x -C "$release"
 test -f "$release/fastapi/main.py"
 chown -R rag-demo:rag-demo "$release/fastapi/data"
@@ -83,15 +85,30 @@ healthy() {
 publish_proxy() {
   local limits=/etc/nginx/conf.d/rag-demo-limits.conf
   local routes=/etc/nginx/default.d/rag-demo.conf
+  local existing_site=/etc/nginx/conf.d/studyassistant.conf
+  local site_include="    include $routes;"
   local backup
   backup=$(mktemp -d)
   if [[ -f "$limits" ]]; then cp "$limits" "$backup/limits"; fi
   if [[ -f "$routes" ]]; then cp "$routes" "$backup/routes"; fi
+  if [[ -f "$existing_site" ]] && ! grep -qxF "$site_include" "$existing_site"; then
+    if [[ $(grep -Ec '^server[[:space:]]*\{' "$existing_site") != 1 ]]; then
+      echo "Could not identify the server block in $existing_site." >&2
+      return 1
+    fi
+    cp -p "$existing_site" "$backup/site"
+    sed "/^server[[:space:]]*{/a\\$site_include" "$backup/site" > "$existing_site"
+  fi
   if install -m 0644 "$release/deploy/rag-demo-nginx-limits.conf" "$limits" &&
     install -m 0644 "$release/deploy/rag-demo-nginx.conf" "$routes" &&
-    nginx -t && systemctl reload nginx; then
+    nginx -t && systemctl reload nginx &&
+    curl --silent --fail --retry 3 --retry-delay 1 --max-time 5 http://127.0.0.1/rag/healthz |
+      grep -Fxq '{"status":"ok"}'; then
+    rm -f "$backup/limits" "$backup/routes" "$backup/site"
+    rmdir "$backup"
     return 0
   fi
+  if [[ -f "$backup/site" ]]; then cp -p "$backup/site" "$existing_site"; fi
   if [[ -f "$backup/limits" ]]; then cp "$backup/limits" "$limits"; else unlink "$limits"; fi
   if [[ -f "$backup/routes" ]]; then cp "$backup/routes" "$routes"; else unlink "$routes"; fi
   nginx -t && systemctl reload nginx
@@ -114,7 +131,7 @@ if [[ -n "$previous" ]]; then
   healthy
   echo "Restored $previous" >&2
 else
-  systemctl stop "$service" || true
+  systemctl disable --now "$service" || true
   unlink "$root/current"
 fi
 exit 1
