@@ -85,10 +85,14 @@ jobs:
           printf '%s\n' "$SERVER_SSH_KEY" | tr -d '\r' > "$work/key"
           ssh-keyscan -T 10 -p "$SERVER_PORT" -t ed25519,ecdsa,rsa "$SERVER_HOST" > "$work/scan" 2>/dev/null
           while IFS= read -r line; do
-            printf '%s\n' "$line" > "$work/candidate"
-            fingerprint=$(ssh-keygen -lf "$work/candidate" | awk '{print $2}')
+            read -r scanned_host key_type key_data <<< "$line"
+            case "$key_type" in ssh-ed25519|ecdsa-*|ssh-rsa) ;; *) continue ;; esac
+            printf '%s %s\n' "$key_type" "$key_data" > "$work/candidate.pub"
+            if ! fingerprint=$(ssh-keygen -lf "$work/candidate.pub" | awk '{print $2}'); then
+              continue
+            fi
             if [[ "$fingerprint" == "$SERVER_SSH_FINGERPRINT" ]]; then
-              printf '%s\n' "$line" >> "$work/known_hosts"
+              printf '%s %s %s\n' "$scanned_host" "$key_type" "$key_data" >> "$work/known_hosts"
             fi
           done < "$work/scan"
           if [[ ! -s "$work/known_hosts" ]]; then
