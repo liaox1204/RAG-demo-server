@@ -1,5 +1,12 @@
 import os
+import sqlite3
+import sys
 from pathlib import Path
+
+if sqlite3.sqlite_version_info < (3, 35, 0):
+    import pysqlite3
+
+    sys.modules["sqlite3"] = pysqlite3
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
