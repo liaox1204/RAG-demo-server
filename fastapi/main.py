@@ -1,20 +1,21 @@
 import os
-from fastapi import FastAPI, Depends,HTTPException # 快速开发fastapi
+from pathlib import Path
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware #跨域中间件
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
 from langchain.tools import tool
 from pydantic import BaseModel
 
 from rag import chroma
-from mcp_server import list_project_files,read_markdown_files
+from mcp_server import list_project_files, read_markdown_files, project_markdown
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain.agents.middleware import PIIMiddleware,HumanInTheLoopMiddleware
 from langgraph.types import Command
 app = FastAPI()
 
-doc = []
-sourc = []
 # 编写数据库检索工具
 @tool
 def search(query:str):
@@ -22,31 +23,30 @@ def search(query:str):
     检索知识库相关得内容
     """
     results = chroma.similarity_search_with_score(query,k=4)
-    for docs,source in results:
-        doc.append(docs.page_content)
-        sourc.append(docs.metadata['source'])
-    return '\n'.join(doc),sourc
+    return (
+        '\n'.join(document.page_content for document, _ in results),
+        [document.metadata['source'] for document, _ in results],
+    )
 
 @tool
 def delete_md(path:str):
     """
     当用户需要删除mcp_advanced.md 文件”时调用的工具
     """
-    basedir = './data'
-    path = os.path.join(basedir,path)
-    if os.path.exists(path):
-        os.remove(path)
-        return '文件删除成功'
-    return '没有找到您要删除的文件'
+    try:
+        project_markdown(path).unlink()
+    except (ValueError, FileNotFoundError):
+        return '没有找到您要删除的文件'
+    return '文件删除成功'
 
 
 
 # 初始化大模型
 model = init_chat_model(
-    model='qwen3.7-plus',
+    model=os.getenv('DASHSCOPE_MODEL', 'qwen3.7-plus'),
     model_provider='openai',
-    api_key='sk-ws-H.YLDMMYM.sHxy.MEQCIBp2Rrl5MXJXeFM1oMrJaVIwmHa_5V2M_TaQpreRKM-0AiB8FGvexSenIbIqqhuwCsnZBAHnSnTdI6gySuT4nFp54w',
-    base_url='https://ws-p13te73uixt96869.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    api_key=os.environ['DASHSCOPE_API_KEY'],
+    base_url=os.getenv('DASHSCOPE_BASE_URL', 'https://ws-p13te73uixt96869.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'),
 )
 
 
@@ -161,7 +161,31 @@ async def root(data:params):
 class response(BaseModel):
     decision:str
 @app.post("/chat/get")
-async def search(data:response):
+async def review_deletion(data:response):
     decision = data.decision
     answer = del_md(decision)
     return answer
+
+
+@app.get("/healthz", include_in_schema=False)
+def health():
+    return {"status": "ok"}
+
+
+class VueFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        try:
+            return await super().get_response(path, scope)
+        except HTTPException as error:
+            accepts_html = any(
+                name == b"accept" and b"text/html" in value
+                for name, value in scope["headers"]
+            )
+            if error.status_code != 404 or not accepts_html or Path(path).suffix:
+                raise
+            return await super().get_response("index.html", scope)
+
+
+frontend = Path(os.environ.get("FRONTEND_DIST", Path(__file__).resolve().parent.parent / "project" / "dist"))
+if frontend.is_dir():
+    app.mount("/", VueFiles(directory=frontend, html=True), name="frontend")

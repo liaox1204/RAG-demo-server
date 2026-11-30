@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Frontend dependencies and build output
+node_modules/
+
+# Rebuilt from fastapi/rag_source
+/fastapi/chroma/
+.env.*
+!.env.example

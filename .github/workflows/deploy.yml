@@ -1,57 +1,140 @@
-name: CI/CD 自动部署RAG后端
+name: Build and deploy FastAPI and Vue
+
 on:
   push:
-    branches: [ main ]
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rag-demo-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - name: SSH部署到服务器
-        uses: appleboy/ssh-action@v1.0.3
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: project/package-lock.json
+
+      - name: Build Vue
+        working-directory: project
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: fastapi/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.10.0'
+          python -m pip install -r fastapi/requirements.txt
+          python -m pip check
+
+      - name: Test the site and API routing
+        working-directory: fastapi
+        env:
+          DASHSCOPE_API_KEY: smoke-test
+        run: |
+          python -m uvicorn main:app --host 127.0.0.1 --port 8000 > smoke-test.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..90}; do
+            if curl --silent --fail --max-time 2 http://127.0.0.1:8000/healthz >/dev/null; then
+              break
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 2
+          done
+          if ! curl --silent --fail --max-time 2 http://127.0.0.1:8000/healthz; then
+            cat smoke-test.log
+            exit 1
+          fi
+          curl --silent --fail http://127.0.0.1:8000/ --output /tmp/rag-index.html
+          curl --silent --fail -H 'Accept: text/html' http://127.0.0.1:8000/about --output /tmp/rag-about.html
+          cmp /tmp/rag-index.html /tmp/rag-about.html
+          asset=$(grep -oE '/assets/[^"]+\.js' /tmp/rag-index.html | head -n 1)
+          curl --silent --fail "http://127.0.0.1:8000$asset" --output /dev/null
+          for route in chat chat/get; do
+            status=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:8000/$route")
+            test "$status" = 422
+          done
+
+      - name: Prepare deployment bundle
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_SSH_FINGERPRINT: ${{ secrets.SERVER_SSH_FINGERPRINT }}
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+        run: |
+          for name in SERVER_HOST SERVER_USER SERVER_SSH_KEY SERVER_SSH_FINGERPRINT DASHSCOPE_API_KEY; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing GitHub Actions secret $name"
+              exit 1
+            fi
+          done
+          mkdir -p "$RUNNER_TEMP/rag-package" release-upload
+          git archive HEAD fastapi deploy/rag-demo.service | tar -x -C "$RUNNER_TEMP/rag-package"
+          mkdir -p "$RUNNER_TEMP/rag-package/project"
+          cp -a project/dist "$RUNNER_TEMP/rag-package/project/"
+          tar -czf release-upload/site.tar.gz -C "$RUNNER_TEMP/rag-package" .
+          cp deploy/install-release.sh release-upload/
+
+      - name: Upload to the existing server
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: appleboy/scp-action@v1
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
-          port: 22
-          script_stop: true
+          fingerprint: ${{ secrets.SERVER_SSH_FINGERPRINT }}
+          port: ${{ vars.SERVER_PORT || '22' }}
+          source: release-upload/site.tar.gz,release-upload/install-release.sh
+          strip_components: 1
+          target: .rag-demo-incoming/${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Activate the release and verify the server
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: appleboy/ssh-action@v1
+        env:
+          RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          fingerprint: ${{ secrets.SERVER_SSH_FINGERPRINT }}
+          port: ${{ vars.SERVER_PORT || '22' }}
+          command_timeout: 25m
+          envs: RELEASE_ID,DASHSCOPE_API_KEY
           script: |
-            set -e
-            cd /root/RAG-demo-server
-            echo "===== 拉取最新代码 ====="
-            git pull origin main
-
-            echo "===== 创建/激活虚拟环境 ====="
-            if [ ! -d "venv" ]; then
-              python3 -m venv venv
+            set -eu
+            incoming="$HOME/.rag-demo-incoming/$RELEASE_ID"
+            cd "$incoming"
+            if [ "$(id -u)" = 0 ]; then
+              printf '%s\n' "$DASHSCOPE_API_KEY" | bash ./install-release.sh "$RELEASE_ID" ./site.tar.gz
+            else
+              printf '%s\n' "$DASHSCOPE_API_KEY" | sudo -n bash ./install-release.sh "$RELEASE_ID" ./site.tar.gz
             fi
-            source venv/bin/activate
-
-            echo "===== 更新 pip ====="
-            python3 -m pip install --upgrade pip
-
-            echo "===== 安装依赖 ====="
-            pip install -r requirements.txt
-
-            echo "===== 重启 FastAPI ====="
-            PID=$(pgrep -f '[u]vicorn main:app' || true)
-            if [ -n "$PID" ]; then
-              kill $PID
-              sleep 2
-            fi
-
-            nohup uvicorn main:app \
-              --host 0.0.0.0 \
-              --port 8000 \
-              > app.log 2>&1 < /dev/null &
-
-            sleep 3
-
-            echo "===== 检查服务 ====="
-            if ! pgrep -f '[u]vicorn main:app' > /dev/null; then
-              echo "FastAPI 启动失败"
-              tail -n 50 app.log
-              exit 1
-            fi
-
-            echo "部署成功！"
+            rm -- ./install-release.sh ./site.tar.gz
+            cd ..
+            rmdir -- "$incoming"
